@@ -1,19 +1,46 @@
-// Silence means on target. Off target, every sound gets stronger with the error; high means
-// too steep, low too shallow. The person picks the sound and its volume.
+// Silence means on target. Off target, the sound moves the way the spine has to go: falling means
+// lower it, rising means raise it. Further off, the step gets bigger, louder and quicker.
 export const SOUNDS = { pluck: 'Pluck', wood: 'Wood', warm: 'Warm', water: 'Water' };
-const FULL_AT = 4; // degrees outside the tolerance
-const PATIENCE = 0.4; // s; a shorter wobble stays silent
+const FULL_AT = 3; // degrees outside the tolerance
+const CLEAR = 1; // degrees; an error, or a change of it, this large is answered without waiting
+const PATIENCE = 0.25; // s; a smaller wobble this short stays silent
+const MIN_GAP = 0.25; // s between two calls, whatever happens
+const SETTLED = 0.6; // s; only after being off this long is the way back confirmed
 
 /** 0 within the tolerance, 1 from FULL_AT on. */
 export const strength = (outside) => Math.min(1, Math.abs(outside) / FULL_AT);
-/** Seconds between two notes of the struck sounds. */
-export const interval = (kind, outside) => (kind === 'wood' ? 0.75 - 0.55 * strength(outside) : 1.1 - 0.7 * strength(outside));
+/** Seconds between two calls while the error stays the same. */
+export const interval = (outside) => 0.75 - 0.45 * strength(outside);
+/** Where a call starts, as a factor on the home note it ends on: above it when too steep, below when too shallow. */
+export const startAt = (outside) => 2 ** ((Math.sign(outside) * (3 + 9 * strength(outside))) / 12);
 
-let ctx, master, voices, kind = 'pluck', volume = 0.6, since = null, next = 0, preview = null;
+/** Decides when to speak. No audio in here, so it can be tested. */
+export class Guide {
+  constructor() { this.last = -Infinity; this.reset(); }
+  reset() { this.since = null; this.said = null; }
+  /** outside: signed degrees beyond the tolerance, 0 on target, null when there is nothing to guide. */
+  push(t, outside) {
+    if (outside === null) { this.reset(); return null; }
+    if (!outside) {
+      const back = this.said !== null && t - this.since >= SETTLED;
+      this.reset();
+      return back ? 'home' : null;
+    }
+    if (this.said !== null && Math.sign(outside) !== Math.sign(this.said)) this.reset();
+    this.since ??= t;
+    if (Math.abs(outside) < CLEAR && t - this.since < PATIENCE) return null;
+    const news = this.said === null || Math.abs(outside - this.said) >= CLEAR;
+    if (t - this.last < (news ? MIN_GAP : interval(outside))) return null;
+    this.last = t; this.said = outside;
+    return 'call';
+  }
+}
+
+let ctx, master, noise, kind = 'pluck', volume = 0.6, preview = null;
+const guide = new Guide();
 
 const loudOf = (v) => v * v; // the ear hears volume roughly like this
 export function setSound(newKind, newVolume) {
-  if (newKind !== kind) next = 0;
   kind = newKind in SOUNDS ? newKind : 'pluck'; volume = newVolume;
   master?.gain.setTargetAtTime(loudOf(volume), ctx.currentTime, 0.03);
 }
@@ -23,7 +50,8 @@ export function startSound() {
   try {
     if (!ctx) {
       ctx = new AudioContext(); master = ctx.createGain(); master.gain.value = loudOf(volume); master.connect(ctx.destination);
-      voices = { warm: warm(), water: water() };
+      noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+      const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     }
     ctx.resume();
   } catch { ctx = null; }
@@ -31,62 +59,65 @@ export function startSound() {
 
 const gainTo = (out, value = 0) => { const g = ctx.createGain(); g.gain.value = value; g.connect(out); return g; };
 function filter(type, hz, q, out) { const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = hz; f.Q.value = q; f.connect(out); return f; }
+/** Swells to level, then dies away. */
+function envelope(g, t, level, attack, decay) {
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(level, t + attack); g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+}
+/** Stays on the first pitch for a moment, so the ear catches it, then slides home. */
+function slide(param, t, from, to) {
+  param.setValueAtTime(from, t); param.setValueAtTime(from, t + 0.06); param.exponentialRampToValueAtTime(to, t + 0.24);
+}
+const run = (node, t, seconds) => { node.start(t); node.stop(t + seconds); };
 
-/** Two soft tones a fifth apart, with the sharp overtones filtered off. */
-function warm() {
-  const g = gainTo(master), f = filter('lowpass', 700, 0.5, g);
-  const osc = [1, 1.5].map((ratio) => { const o = ctx.createOscillator(); o.type = 'triangle'; o.connect(f); o.start(); return [o, ratio]; });
-  return { gain: g.gain, level: 0.2, pitch: (high, t) => osc.forEach(([o, r]) => o.frequency.setTargetAtTime((high ? 330 : 208) * r, t, 0.05)) };
-}
-/** Like water from a tap: noise around a high or a low centre. */
-function water() {
-  const g = gainTo(master), f = filter('bandpass', 900, 0.8, g), n = ctx.createBufferSource();
-  n.buffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate); n.loop = true;
-  const d = n.buffer.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-  n.connect(f); n.start();
-  return { gain: g.gain, level: 0.7, pitch: (high, t) => f.frequency.setTargetAtTime(high ? 2200 : 480, t, 0.08) };
-}
 /** One struck note: a few partials that die away at their own pace. */
 function strike(t, partials) {
   for (const [hz, level, decay] of partials) {
     const o = ctx.createOscillator(), g = gainTo(master);
-    o.frequency.value = hz; o.connect(g);
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(level, t + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
-    o.start(t); o.stop(t + decay + 0.02);
+    o.frequency.value = hz; o.connect(g); envelope(g, t, level, 0.006, decay); run(o, t, decay + 0.02);
   }
 }
-const pluck = (hz, v) => [[hz, 0.55 * v, 0.7], [hz * 2, 0.16 * v, 0.35], [hz * 3, 0.06 * v, 0.18]];
+const pluck = (hz, v, decay = 0.7) => [[hz, 0.55 * v, decay], [hz * 2, 0.16 * v, decay / 2], [hz * 3, 0.06 * v, decay / 4]];
 const wood = (hz, v) => [[hz, 0.8 * v, 0.09], [hz * 2.7, 0.25 * v, 0.04]];
 
-/** outside: signed degrees beyond the tolerance, 0 for silence. Call it with every new angle. */
+/** One call per sound: starts at home * from and ends at home. v is 0 to 1. */
+const CALL = {
+  pluck(t, from, v) { strike(t, pluck(523 * from, v, 0.28)); strike(t + 0.12, pluck(523, v * 0.8, 0.32)); },
+  wood(t, from, v) { strike(t, wood(800 * from, v)); strike(t + 0.11, wood(800, v * 0.8)); },
+  /** Two soft tones a fifth apart, with the sharp overtones filtered off. */
+  warm(t, from, v) {
+    const g = gainTo(master), f = filter('lowpass', 1500, 0.5, g); envelope(g, t, 0.35 * v, 0.03, 0.36);
+    for (const ratio of [1, 1.5]) { const o = ctx.createOscillator(); o.type = 'triangle'; slide(o.frequency, t, 440 * from * ratio, 440 * ratio); o.connect(f); run(o, t, 0.38); }
+  },
+  /** Like a splash: noise around a moving centre. Its range is wider, because noise has no clear pitch. */
+  water(t, from, v) {
+    const g = gainTo(master), f = filter('bandpass', 1000, 2, g), n = ctx.createBufferSource(); envelope(g, t, 1.2 * v, 0.03, 0.36);
+    n.buffer = noise; slide(f.frequency, t, 1000 * from ** 1.6, 1000); n.connect(f); run(n, t, 0.38);
+  },
+};
+
+/** outside: signed degrees beyond the tolerance, 0 on target, null for no guidance. Call it with every new angle. */
 export function tone(outside) { if (!preview) play(outside); }
 
 function play(outside) {
   if (!ctx) return;
-  const t = ctx.currentTime, s = strength(outside), high = outside > 0;
-  if (!outside) { since = null; next = 0; } else since ??= t;
-  for (const [name, v] of Object.entries(voices)) {
-    const on = outside && name === kind;
-    if (on) v.pitch(high, t);
-    v.gain.setTargetAtTime(on ? v.level * s : 0, t, on ? 0.35 : 0.06);
-  }
-  if (!outside || kind in voices || t - since < PATIENCE || t < next) return;
-  next = t + interval(kind, outside);
-  const v = 0.35 + 0.65 * s;
-  strike(t, kind === 'wood' ? wood(high ? 1150 : 620, v) : pluck(high ? 587 : 330, v));
+  const t = ctx.currentTime, what = guide.push(t, outside);
+  if (what === 'call') CALL[kind](t, startAt(outside), 0.45 + 0.55 * strength(outside));
+  if (what === 'home') CALL[kind](t, 1, 0.3);
 }
 
-/** Plays the picked sound as if the blade slowly went too steep, then too shallow. */
-export function tryOut() {
+/** Plays the picked sound as if the blade slowly went too steep, then too shallow. onPhase gets 1, -1 or 0. */
+export function tryOut(onPhase = () => {}) {
   startSound(); if (!ctx) return;
-  clearInterval(preview);
+  stopTry();
   const from = ctx.currentTime, wave = (x) => Math.max(0, Math.sin(Math.PI * x)) * FULL_AT;
   preview = setInterval(() => {
     const t = ctx.currentTime - from;
-    if (t >= 5.5) stopTry(); else play(t < 2.5 ? wave(t / 2.5) : t < 3 ? 0 : -wave((t - 3) / 2.5));
+    if (t >= 6.5) { stopTry(); onPhase(0); return; }
+    const outside = t < 2.5 ? wave(t / 2.5) : t < 3.5 ? 0 : -wave((t - 3.5) / 2.5);
+    onPhase(Math.sign(outside)); play(outside);
   }, 30);
 }
-export function stopTry() { if (!preview) return; clearInterval(preview); preview = null; play(0); }
+export function stopTry() { if (!preview) return; clearInterval(preview); preview = null; guide.reset(); }
 
 const notes = (list) => { if (ctx) list.forEach((hz, i) => strike(ctx.currentTime + i * 0.16, pluck(hz, 0.6))); };
 /** The app has noticed the other side. */

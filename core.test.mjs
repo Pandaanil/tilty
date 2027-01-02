@@ -1,7 +1,7 @@
 // Run: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { strength, interval, SOUNDS } from './sound.js';
+import { strength, interval, startAt, Guide } from './sound.js';
 import { wrap180, edgeAngle, judge, StillReader, StrokeCounter, Session, parseFrame, Simulator, orient, findMount, PoseReader, zeroFor, balance, steady, upOf, unbias, findBias, upward, between, levelOf, perMetre, RestReader, Smoother, parseFault, trouble } from './core.js';
 
 const rng = (seed = 1) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -140,11 +140,44 @@ test('parseFrame: reads samples and rejects short or foreign data', () => {
   assert.equal(parseFrame(new DataView(new ArrayBuffer(12))), null);
 });
 
-test('sound: silent on target, then stronger and quicker on both sides', () => {
-  assert.equal(strength(0), 0);
-  for (const d of [1, 2, 3]) assert.ok(strength(d + 1) > strength(d));
-  assert.equal(strength(-2), strength(2)); assert.equal(strength(20), 1);
-  for (const k of Object.keys(SOUNDS)) assert.ok(interval(k, 4) < interval(k, 1) && interval(k, 4) > 0.1);
+test('sound: bigger, quicker calls further off, from above when too steep', () => {
+  assert.equal(strength(0), 0); assert.equal(strength(-2), strength(2)); assert.equal(strength(20), 1);
+  assert.ok(interval(3) < interval(1));
+  assert.ok(startAt(3) > startAt(0.5) && startAt(0.5) > 1 && startAt(-0.5) < 1 && startAt(-3) < startAt(-0.5));
+});
+
+/** Feeds the error over time to a Guide, 52 times a second, and lists [time, what]. */
+const calls = (seconds, outside) => {
+  const g = new Guide(), out = [];
+  for (let i = 0; i < seconds * 52; i++) { const what = g.push(i / 52, outside(i / 52)); if (what) out.push([i / 52, what]); }
+  return out;
+};
+test('guide: a clear error is answered at once, a short wobble not at all', () => {
+  assert.deepEqual(calls(0.1, () => 2), [[0, 'call']]);
+  near(calls(1, () => 0.3)[0][0], 0.25, 0.02);
+  assert.deepEqual(calls(5, (t) => (t % 1 < 0.2 ? 0.5 : 0)), []);
+});
+test('guide: a change is heard without waiting for the next turn, but never as a rattle', () => {
+  const c = calls(1, (t) => (t < 0.3 ? 1 : -1));
+  near(c[1][0], 0.3, 0.02);
+  const wild = calls(3, (t) => 3 * Math.sin(40 * t));
+  for (let i = 1; i < wild.length; i++) assert.ok(wild[i][0] - wild[i - 1][0] >= 0.249);
+});
+test('guide: coming back on target is confirmed once, lifting the knife is not', () => {
+  assert.deepEqual(calls(3, (t) => (t < 1 ? 2 : 0)).filter((x) => x[1] === 'home').length, 1);
+  assert.deepEqual(calls(3, (t) => (t < 1 ? 2 : null)).filter((x) => x[1] === 'home').length, 0);
+});
+
+test('guidance: follows a knife that is only tilted on the stone, and stops once it is put down', () => {
+  const s = new Session({ zero: zeroFor(0), wedge: 0, target: 15, tolerance: 1.5 }), seen = [];
+  for (let i = 0; i < 52 * 20; i++) {
+    const t = i / 52, roll = t < 8 ? 15 + 4 * Math.sin(2 * Math.PI * t / 4) : 20;
+    const r = s.push(t, { roll, pitch: 0, ay: Math.sin(roll * Math.PI / 180) });
+    if (t > 0.6 && t < 8) { assert.ok(r.held && !r.working); seen.push(r.state); }
+    if (t > 15) assert.equal(r.held, false);
+  }
+  assert.deepEqual([...new Set(seen)].sort(), ['on', 'shallow', 'steep']);
+  assert.equal(s.report().time, 0);
 });
 
 test('steady: ignores a wobble around the half, follows a real change', () => {
