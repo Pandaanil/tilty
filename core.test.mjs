@@ -1,8 +1,8 @@
 // Run: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { strength, interval, startAt, Guide } from './sound.js';
-import { wrap180, edgeAngle, judge, StillReader, StrokeCounter, Session, parseFrame, Simulator, orient, findMount, PoseReader, zeroFor, balance, steady, upOf, unbias, findBias, upward, between, levelOf, perMetre, RestReader, Smoother, parseFault, trouble } from './core.js';
+import { strength, interval, startAt, drift, Guide, Talker } from './sound.js';
+import { wrap180, edgeAngle, judge, StillReader, StrokeCounter, Session, parseFrame, Simulator, orient, findMount, PoseReader, zeroFor, balance, steady, upOf, unbias, findBias, upward, between, levelOf, perMetre, RestReader, Training, Smoother, parseFault, trouble } from './core.js';
 
 const rng = (seed = 1) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const near = (a, b, e) => assert.ok(Math.abs(a - b) <= e, `${a} is not within ${e} of ${b}`);
@@ -155,7 +155,7 @@ const calls = (seconds, outside) => {
 test('guide: a clear error is answered at once, a short wobble not at all', () => {
   assert.deepEqual(calls(0.1, () => 2), [[0, 'call']]);
   near(calls(1, () => 0.3)[0][0], 0.25, 0.02);
-  assert.deepEqual(calls(5, (t) => (t % 1 < 0.2 ? 0.5 : 0)), []);
+  assert.ok(calls(5, (t) => (t % 1 < 0.2 ? 0.5 : 0)).every((x) => x[1] === 'alive'));
 });
 test('guide: a change is heard without waiting for the next turn, but never as a rattle', () => {
   const c = calls(1, (t) => (t < 0.3 ? 1 : -1));
@@ -166,6 +166,28 @@ test('guide: a change is heard without waiting for the next turn, but never as a
 test('guide: coming back on target is confirmed once, lifting the knife is not', () => {
   assert.deepEqual(calls(3, (t) => (t < 1 ? 2 : 0)).filter((x) => x[1] === 'home').length, 1);
   assert.deepEqual(calls(3, (t) => (t < 1 ? 2 : null)).filter((x) => x[1] === 'home').length, 0);
+});
+test('guide: on target it shows a sign of life, off the stone it is silent', () => {
+  near(calls(10, () => 0).length, 4, 1);
+  assert.deepEqual(calls(10, () => null), []);
+});
+test('hum: leans before the edge, then jumps, higher when too steep', () => {
+  assert.equal(drift(0.5, 1.5), 0);
+  assert.ok(drift(1.4, 1.5) > 0 && drift(1.4, 1.5) < 1 && drift(1.6, 1.5) > 3 && drift(4, 1.5) > drift(2, 1.5));
+  assert.equal(drift(-3, 1.5), -drift(3, 1.5)); assert.equal(drift(20, 1.5), 12);
+});
+test('voice: names direction and degrees of an error that stays, and does not chatter', () => {
+  const say = (seconds, dev) => { const k = new Talker(), out = []; for (let i = 0; i < seconds * 52; i++) { const t = i / 52, d = dev(t), w = k.push(t, Math.sign(d) * Math.max(0, Math.abs(d) - 1.5), d); if (w) out.push(w); } return out; };
+  assert.deepEqual(say(6, () => 3.2), ['Lower 3']);
+  assert.deepEqual(say(6, (t) => (t < 2 ? 3 : -2)), ['Lower 3', 'Raise 2']);
+  assert.deepEqual(say(10, (t) => 3 * Math.sin(2 * Math.PI * t)), []);
+});
+test('training: 20 s with help, 10 s without, later half and half, and only on the stone', () => {
+  const g = new Training(), seen = [];
+  for (let i = 0; i <= 52 * 150; i++) { const t = i / 52, r = g.push(t, t < 20 || t >= 30, g.alone ? 1 + (i % 2) * 2 : 0, 1.5); if (r) seen.push([Math.round(t), r]); }
+  // 10 s off the stone do not count: the first switch is late by them or not at all.
+  assert.deepEqual(seen.map((x) => x[0]), [30, 40, 60, 70, 90, 100, 115, 130, 145]);
+  assert.equal(seen[0][1], 'alone'); near(seen[1][1].share, 0.5, 0.01); near(seen[1][1].lean, 2, 0.02);
 });
 
 test('guidance: follows a knife that is only tilted on the stone, and stops once it is put down', () => {

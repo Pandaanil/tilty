@@ -1,7 +1,7 @@
 # Tilty
 
-Status: 2027-01-02 · first sharpening with the real sensor done; its sound only followed strokes and was rebuilt. **The new sound is only tested with simulated motion.**
-**Next:** sharpen with the new sound, then check stroke count, change of side and accuracy against a known angle.
+Status: 2027-01-02 · first sharpening with the real sensor done; the sound of version 7 was better but still sent the eyes to the screen. **Hum, voice and Training are only tested with simulated motion.**
+**Next:** sharpen with Hum, the voice and Training, then check stroke count, change of side and accuracy against a known angle.
 
 - `core.js` measuring logic (angle, mounting, zero, sides, strokes, balance, report, frame parser, simulator), no DOM
 - `measure.js` the Measure page: angle gauge, level and their calibration
@@ -15,7 +15,9 @@ How it decides:
 - **Balance:** seconds on target per side. Strokes are only shown, because long blades are sharpened in sections. While sharpening it only speaks up on the side that has to catch up; the report draws it on the edge.
 - **Angle:** whole degrees that hold still while sharpening (`steady`), tenths only in reports and the wedge. Each knife keeps the angle set last.
 - **No stones on purpose:** only the angle last used for each knife matters.
-- **Sound:** silent within the tolerance. Outside it, each call moves the way the spine has to go and ends on the same home note: falling is lower it, rising is raise it. Up to 3 degrees beyond the tolerance the step gets bigger, louder and quicker. An error of 1 degree is answered at once, a smaller one after 0.25 s. One quiet home note confirms the way back. `Guide` in `sound.js` decides when. Four sounds and a volume to choose from.
+- **Sound:** it is as high as the spine. Above the home note is too steep, below it too shallow. On target there is always a quiet sign of life, so silence means the app is not following the knife. Hum runs all the time, leans a little before the edge of the tolerance, then jumps and throbs quicker the further off, up to 3 degrees beyond it. Pluck and Wood call from the wrong height to the home note. `Guide` decides when they do.
+- **Voice:** "Lower 3" names direction and degrees from the target once an error has lasted 1.2 s, at most every 5 s (`Talker`).
+- **Training:** 20 s of help, then 10 s without, from the fourth round on half and half (`Training`), because help that is always there can become a crutch. Without help there is only a neutral tick and no angle on the screen. Then the app says how much of it was on target; the report keeps that as "Without help". The exact seconds are our own choice, not from a study.
 - **Guidance needs no stroke:** sound, colour and words also follow a knife that is only tilted on the stone. They stop below 3 and above 45 degrees, and after 6 s without any movement, because then it has been put down. Time and balance in the report still count only while stroking.
 - **Mounting:** the chip's direction in the housing is not documented, so a one-time setup finds it from two poses. A third pose separates the sensor's own error from the tilt of the table.
 - **Tilted stone:** if the tip points the other way after the change of side, the tilt changes its sign. The setup asks for this habit.
