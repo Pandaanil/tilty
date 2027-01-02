@@ -144,3 +144,4 @@ svg .bubble{fill:var(--steel);stroke:var(--steel-edge);stroke-width:1.5}svg .ok 
 #measureFacts:empty{display:none}#measureFacts{grid-template-columns:1fr 1fr}#measureFacts b{font-size:28px}
 #calibrate{margin-top:22px;border-bottom:1px solid var(--line)}
 #measure .dock{position:static}
+.try{min-height:26px;font-weight:600}

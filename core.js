@@ -175,6 +175,7 @@ export class StrokeCounter {
 
 const emptySide = () => ({ strokes: 0, time: 0, inBand: 0, sum: 0, sq: 0 });
 const PLAUSIBLE = [3, 45]; // degrees; outside this the knife is being handled, not sharpened
+const PUT_DOWN = [0.15, 6]; // degrees, s: no hand holds the knife this still for so long
 
 /**
  * Compares the seconds spent on target per side. Strokes would mislead: a long blade
@@ -193,6 +194,7 @@ export class Session {
     this.bins = {};
     this.strokes = new StrokeCounter();
     this.side = null; this.candidate = null; this.since = 0; this.t = null; this.shown = null; this.lastStroke = -Infinity;
+    this.rest = null; // [time, roll] since when it has not moved
   }
   push(t, s) {
     const dt = this.t === null ? 0 : Math.min(0.25, Math.max(0, t - this.t));
@@ -205,10 +207,13 @@ export class Session {
     if (next !== this.candidate) { this.candidate = next; this.since = t; }
     const changed = next !== null && next !== this.side && t - this.since >= 0.5;
     if (changed) this.side = next;
-    this.shown = this.shown === null ? angle : this.shown + (angle - this.shown) * Math.min(1, dt / 0.08);
+    this.shown = this.shown === null ? angle : this.shown + (angle - this.shown) * Math.min(1, dt / 0.04);
     const stroke = this.strokes.push(t, s.ay, s.roll, s.pitch);
     if (stroke) this.lastStroke = t;
     const working = inRange && this.side === side && t - this.lastStroke < 2;
+    if (!this.rest || Math.abs(wrap180(s.roll - this.rest[1])) > PUT_DOWN[0]) this.rest = [t, s.roll];
+    // Guidance must not wait for a stroke: it also has to answer a knife that is only tilted on the stone.
+    const held = working || (inRange && this.side === side && t - this.rest[0] < PUT_DOWN[1]);
     if (working) {
       const b = this.sides[side];
       b.time += dt; b.sum += angle * dt; b.sq += angle * angle * dt;
@@ -217,7 +222,7 @@ export class Session {
       const k = Math.round(angle * 2) / 2;
       this.bins[k] = (this.bins[k] || 0) + dt;
     }
-    return { angle: this.shown, side: this.side, state: judge(this.shown, this.target, this.tolerance), working, stroke, changed };
+    return { angle: this.shown, side: this.side, state: judge(this.shown, this.target, this.tolerance), working, held, stroke, changed };
   }
   report() {
     const { A, B } = this.sides;

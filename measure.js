@@ -10,19 +10,24 @@ export class Measure {
   constructor(app) {
     this.app = app; this.mode = 'angle'; this.demoBias = null; this.reset();
     const { $, set, keep } = app;
-    $('measureMode').onclick = (e) => { const v = e.target.closest('[data-v]')?.dataset.v; if (v) { this.mode = v; this.pose(); this.clear(); this.controls(); this.draw(); } };
+    $('measureMode').onclick = (e) => { const v = e.target.closest('[data-v]')?.dataset.v; if (v) { this.mode = v; this.refresh(); } };
     $('tight').onclick = (e) => { const v = e.target.closest('[data-v]')?.dataset.v; if (v) { set.tight = Number(v); keep(); this.controls(); this.draw(); } };
-    $('measureGo').onclick = () => (app.state().source ? this.zeroNow() : app.start());
-    $('measureAlt').onclick = () => app.demo();
+    $('measureGo').onclick = () => (!app.state().source ? app.start() : this.mode === 'angle' ? this.zeroNow() : this.levelling ? this.end() : this.startLevel());
+    $('measureAlt').onclick = () => (app.state().source ? this.end() : app.demo());
     $('calibrate').onclick = () => this.calibrate();
   }
 
   /** A new or lost sensor: nothing measured before counts any more. */
-  reset() { this.zero = null; this.demoBias = null; this.clear(); this.pose(); }
+  reset() { this.zero = null; this.levelling = false; this.demoBias = null; this.clear(); this.pose(); }
   clear() { this.smooth = new Smoother(); this.up = null; this.shown = null; this.shownFacts = {}; this.since = null; this.said = false; }
+  /** Measuring right now: from zeroing or Start until Done. */
+  get on() { return this.mode === 'level' ? this.levelling : Boolean(this.zero); }
+  startLevel() { this.levelling = true; this.refresh(); }
+  end() { if (this.mode === 'level') this.levelling = false; else this.zero = null; this.refresh(); }
+  refresh() { this.clear(); this.pose(); this.controls(); this.draw(); this.app.awake(); }
   enter() { this.clear(); this.pose(); }
   /** What the simulated hand does. */
-  pose() { this.app.pose(this.mode === 'level' ? 'feet' : this.zero ? 'blade' : 'table'); }
+  pose() { this.app.pose(this.mode === 'level' ? (this.levelling ? 'feet' : 'table') : this.zero ? 'blade' : 'table'); }
 
   /** The simulated sensor has its own error, which must not end up in the settings of the real one. */
   get bias() { return this.app.state().source === 'demo' ? this.demoBias : this.app.set.bias; }
@@ -32,7 +37,7 @@ export class Measure {
 
   zeroNow() {
     if (!this.up) return;
-    this.zero = this.up; this.shown = null; this.pose(); this.controls(); this.draw();
+    this.zero = this.up; this.shown = null; this.pose(); this.controls(); this.draw(); this.app.awake();
   }
 
   controls() {
@@ -40,12 +45,12 @@ export class Measure {
     for (const b of $('measureMode').children) b.setAttribute('aria-pressed', b.dataset.v === this.mode);
     $('tightBox').hidden = !level;
     $('tight').innerHTML = TIGHT.map((v) => `<button data-v="${v}" ${pressed(v === set.tight)}>± ${v}°</button>`).join('');
-    $('measureGo').hidden = Boolean(source) && level;
-    $('measureGo').textContent = !source ? 'Connect sensor' : this.zero ? 'Zero again' : 'Zero here';
-    $('measureGo').disabled = source === 'sensor' && link !== 'on';
-    $('measureAlt').hidden = Boolean(source); $('measureAlt').textContent = 'Try it';
+    $('measureGo').textContent = !source ? 'Connect sensor' : level ? (this.levelling ? 'Done' : 'Start') : this.zero ? 'Zero again' : 'Zero here';
+    const away = source === 'sensor' && link !== 'on';
+    $('measureGo').disabled = away && !this.levelling; // Done always works
+    $('measureAlt').hidden = Boolean(source) && (level || !this.zero); $('measureAlt').textContent = source ? 'Done' : 'Try it';
     $('calibrate').hidden = !source;
-    $('calibrate').disabled = $('measureGo').disabled;
+    $('calibrate').disabled = away;
     $('calibrate').innerHTML = `<span><b>${this.bias ? 'Calibrated' : 'Not calibrated yet'}</b><small>${this.bias ? 'Repeat it if the temperature has changed a lot.' : 'Readings can be off by 2° or more. Takes a minute.'}</small></span><span>${this.bias ? 'Repeat' : 'Calibrate'}</span>`;
   }
 
@@ -75,6 +80,7 @@ export class Measure {
   }
 
   drawLevel() {
+    if (!this.levelling) { this.show('', 'Lay, hang or stand it on the surface, then start.', []); this.vial(0, 0, false, true); return; }
     const l = levelOf(this.up), ok = l.off <= this.app.set.tight, off = this.calm(l.standing ? 'lean' : 'off', l.off);
     const mm = (name, x) => `${Math.abs(this.calm(name, perMetre(x), 0.5)).toFixed(1)} mm/m`;
     this.since = ok ? this.since ?? this.t : null;

@@ -64,7 +64,7 @@ function tick(now) {
   prev = now;
   for (; debt >= 1 / 52; debt -= 1 / 52) sample(sim.t, sim.next(1 / 52));
   const stuck = source === 'sensor' && link === 'on' ? trouble(fault, (now - heardAt) / 1000) : null;
-  if (stuck !== problem) { problem = stuck; dirty = true; }
+  if (stuck !== problem) { if (stuck && !problem && session && set.sound) alarm(); problem = stuck; dirty = true; }
   const note = $('seekNote'), text = problem ?? STILL;
   if (note && note.textContent !== text) note.textContent = text;
   if (dirty) { dirty = false; session ? drawLive() : tab === 'measure' ? measure.draw() : drawIdle(); }
@@ -117,10 +117,11 @@ function zeroNow() {
 $('go').onclick = () => { if (!source) sensor.supported() ? connect() : demo(); else if (zero === null) zeroNow(); else begin(); };
 $('alt').onclick = () => (source ? zeroNow() : demo());
 function demo() { source = 'demo'; zero = null; waiting = null; sim.setPose('rest'); measure.reset(); controls(); }
+function endDemo() { source = null; zero = null; waiting = null; last = shown = null; quiz = null; measure.reset(); show(tab); }
 
 // ---- sharpening ----
 let lock = null;
-const needsScreen = () => Boolean(session) || (tab === 'measure' && source !== null);
+const needsScreen = () => Boolean(session) || (tab === 'measure' && source !== null && measure.on);
 async function stayAwake() {
   if (lock && !lock.released) return;
   try { lock = await navigator.wakeLock?.request('screen'); } catch { /* not allowed or battery saver */ }
@@ -140,13 +141,13 @@ function tools() {
 }
 const SAY = { on: 'On target', steep: 'Lower the spine', shallow: 'Raise the spine' };
 function drawLive() {
-  const k = knife(), gone = source !== 'demo' && link !== 'on', on = live?.working && !paused && !gone, hide = blind;
+  const k = knife(), gone = source !== 'demo' && (link !== 'on' || problem), on = live?.held && !paused && !gone, hide = blind;
   const off = live ? live.angle - k.target : 0;
-  tone(on && set.sound && !hide && !document.hidden ? Math.sign(off) * Math.max(0, Math.abs(off) - set.tol) : 0);
+  tone(on && set.sound && !hide && !document.hidden ? Math.sign(off) * Math.max(0, Math.abs(off) - set.tol) : null);
   $('live').dataset.s = on && !hide ? live.state : '';
   $('liveSide').textContent = live?.side ? SIDE[live.side] : '';
   $('liveNum').textContent = hide ? '?' : live ? `${shown = steady(shown, Math.min(99, live.angle))}°` : '–';
-  $('liveSay').textContent = gone ? (source ? 'Looking for the sensor' : 'Sensor gone, tap Done') : paused ? 'Paused' : !on ? 'Ready for the next stroke' : hide ? 'Hold the angle by feel' : SAY[live.state];
+  $('liveSay').textContent = gone ? (source ? (problem ? 'No readings from the sensor' : 'Looking for the sensor') : 'Sensor gone, tap Done') : paused ? 'Paused' : !on ? 'Ready when you are' : hide ? 'Hold the angle by feel' : SAY[live.state];
   liveDial.draw({ angle: hide || !live ? null : live.angle, side: live?.side ?? 'A', band: hide ? null : [k.target - set.tol, k.target + set.tol] });
   const { A, B } = session.sides, b = balance(A.inBand, B.inBand);
   $('liveClock').textContent = clock(A.time + B.time);
@@ -159,20 +160,22 @@ function drawLive() {
 $('pause').onclick = () => { paused = !paused; if (!paused) session.t = null; tools(); };
 $('mute').onclick = $('soundPick').onclick = () => {
   startSound();
-  sheet(`<h2>Sound</h2><p class="soft">Silent on target. The further off you are, the stronger it gets: high means too steep, low means too shallow.</p>
+  const phase = (p) => { const n = $('tryNote'); if (n) n.textContent = p ? `Too ${p > 0 ? 'steep: lower' : 'shallow: raise'} the spine` : ''; };
+  sheet(`<h2>Sound</h2><p class="soft">Silent on target. The sound moves the way the spine has to go: falling means lower it, rising means raise it. The further off you are, the bigger the step and the quicker it repeats.</p>
   <div class="sounds">${Object.entries(SOUNDS).map(([id, name]) => `<button data-kind="${id}" ${pressed(set.sound && id === set.kind)}>${name}</button>`).join('')}</div>
   <label class="field">Volume<input id="volume" type="range" min="0.05" max="1" step="0.05" value="${set.volume}"></label>
+  <p id="tryNote" class="try" aria-live="off"></p>
   <div class="row"><button data-kind="off" ${pressed(!set.sound)}>No sound</button><button class="main" data-do="close">Done</button></div>`, (b) => {
     set.sound = b.dataset.kind !== 'off'; if (set.sound) set.kind = b.dataset.kind;
-    setSound(set.kind, set.volume); set.sound ? tryOut() : stopTry(); keep();
+    setSound(set.kind, set.volume); phase(0); set.sound ? tryOut(phase) : stopTry(); keep();
     $('sheetBody').querySelectorAll('[data-kind]').forEach((x) => x.setAttribute('aria-pressed', x === b));
   });
   $('volume').oninput = (e) => { set.volume = Number(e.target.value); setSound(set.kind, set.volume); keep(); };
-  $('volume').onchange = () => { if (set.sound) tryOut(); };
+  $('volume').onchange = () => { if (set.sound) tryOut(phase); };
 };
 $('end').onclick = () => {
   const r = store();
-  session = live = shown = null; stopTry(); tone(0); letSleep();
+  session = live = shown = null; stopTry(); tone(null); letSleep();
   sim.setPose('rest'); $('live').hidden = true; controls(); report(r); show('report');
 };
 /** Saves the running session. Called again for the same one, it replaces the entry. */
@@ -185,7 +188,7 @@ function store() {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) { if (needsScreen()) stayAwake(); return; }
   // The phone may end a hidden page without notice.
-  if (session) { tone(0); store(); }
+  if (session) { tone(null); store(); }
 });
 
 // ---- sensor ----
@@ -264,7 +267,7 @@ $('link').onclick = () => {
     : /iPad|iPhone/.test(navigator.userAgent) ? 'Safari has no Bluetooth for web apps. On an iPhone, open the app in the Bluefy browser.'
     : 'This browser does not allow Bluetooth here. Open the app in Chrome at its own https address.'}</p>
   <div class="row">${can ? `<button class="main" data-do="${on ? 'drop' : 'connect'}">${on ? 'Disconnect' : 'Connect sensor'}</button>` : ''}
-  ${source !== 'demo' && !on ? '<button data-do="demo">Try without a sensor</button>' : ''}${on && link === 'on' ? '<button data-do="setup">Set up again</button>' : ''}</div>
+  ${source === 'demo' ? '<button data-do="enddemo">End demo</button>' : !on ? '<button data-do="demo">Try without a sensor</button>' : ''}${on && link === 'on' ? '<button data-do="setup">Set up again</button>' : ''}</div>
   ${set.mount ? `<label class="switch"><input type="checkbox" id="turns"${set.turns ? ' checked' : ''}><span><b>Tip turns when I change sides</b>On if you switch hands. Zero again afterwards.</span></label>` : ''}
   <div class="item"><h3>Data</h3><p class="soft">Everything stays on this device.</p><div class="row"><button data-do="csv">History as CSV</button><button data-do="backup">Save backup</button><button data-do="restore">Load backup</button></div><p id="dataNote" role="status"></p></div>
   <div class="row"><button data-do="close">Close</button></div>`, (b) => {
@@ -273,7 +276,7 @@ $('link').onclick = () => {
     else if (what === 'backup') download('tilty-backup.json', JSON.stringify({ app: 'schleifwinkel', knives, log, set }));
     else if (what === 'restore') restore();
     else if (what === 'setup') setup();
-    else { closeSheet(); if (what === 'drop') drop?.(); if (what === 'connect') connect(); if (what === 'demo') demo(); }
+    else { closeSheet(); if (what === 'drop') drop?.(); if (what === 'connect') connect(); if (what === 'demo') demo(); if (what === 'enddemo') endDemo(); }
   });
   if ($('turns')) $('turns').onchange = (e) => { set.turns = e.target.checked; zero = null; keep(); controls(); };
 };
@@ -376,14 +379,16 @@ function trainPage() {
     const mean = quiz.errors.reduce((a, b) => a + Math.abs(b), 0) / ROUNDS, lean = quiz.errors.reduce((a, b) => a + b, 0) / ROUNDS;
     box.innerHTML = `<p class="goal">${dec(mean)}°</p><h3>That is how far off you were on average</h3><p class="soft">${Math.abs(lean) < 0.5 ? 'Sometimes too steep, sometimes too shallow, with no clear tendency.' : `You tend to hold it too ${lean > 0 ? 'steep' : 'shallow'}, by ${dec(Math.abs(lean))}° on average.`}</p><button class="main" data-do="start">Again</button>`; return;
   }
+  const quit = ' <button data-do="quit">End practice</button>';
   box.innerHTML = quiz.shown
-    ? `<p class="goal">${dec(quiz.shown)}°</p><h3>${judge(quiz.shown, quiz.goal, 1) === 'on' ? 'Spot on' : `${dec(Math.abs(quiz.shown - quiz.goal))}° too ${quiz.shown > quiz.goal ? 'steep' : 'shallow'}`}, the goal was ${quiz.goal}°</h3><button class="main" data-do="next">${quiz.errors.length === ROUNDS ? 'See result' : 'Next angle'}</button>`
-    : `<p class="soft">Angle ${quiz.errors.length + 1} of ${ROUNDS}</p><p class="goal">${quiz.goal}°</p>${source === 'demo' ? '<label class="field">Raise and lower the simulated knife<input id="simHand" type="range" min="5" max="30" step="0.1" value="5"></label>' : ''}${waiting ? seek : '<button class="main" data-do="hold">I’m holding the angle</button>'}`;
+    ? `<p class="goal">${dec(quiz.shown)}°</p><h3>${judge(quiz.shown, quiz.goal, 1) === 'on' ? 'Spot on' : `${dec(Math.abs(quiz.shown - quiz.goal))}° too ${quiz.shown > quiz.goal ? 'steep' : 'shallow'}`}, the goal was ${quiz.goal}°</h3><button class="main" data-do="next">${quiz.errors.length === ROUNDS ? 'See result' : 'Next angle'}</button>${quit}`
+    : `<p class="soft">Angle ${quiz.errors.length + 1} of ${ROUNDS}</p><p class="goal">${quiz.goal}°</p>${source === 'demo' ? '<label class="field">Raise and lower the simulated knife<input id="simHand" type="range" min="5" max="30" step="0.1" value="5"></label>' : ''}${waiting ? seek : '<button class="main" data-do="hold">I’m holding the angle</button>'}${quit}`;
 }
 $('trainBody').oninput = (e) => { if (e.target.id === 'simHand') sim.manual = Number(e.target.value); };
 $('trainBody').onclick = (e) => {
   const what = e.target.dataset.do; if (!what) return;
   if (what === 'grind') return show('grind');
+  if (what === 'quit') { quiz = null; waiting = null; sim.setPose('rest'); }
   if (what === 'start') quiz = { errors: [] };
   if (what === 'start' || what === 'next') { quiz.shown = null; if (quiz.errors.length < ROUNDS) quiz.goal = 10 + Math.floor(Math.random() * 13); sim.manual = 5; }
   if (what === 'hold') {
@@ -409,6 +414,7 @@ const measure = new Measure({
   start: () => { startSound(); sensor.supported() ? connect() : demo(); }, demo,
   state: () => ({ source, link, problem }),
   pose: (name) => { if (tab === 'measure') sim.setPose(name); },
+  awake: () => (needsScreen() ? stayAwake() : letSleep()),
   rest: (done) => { waiting = { reader: new RestReader(), pose: true, done }; },
 });
 
