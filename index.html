@@ -3,7 +3,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Tilty</title>
 <meta name="description" content="Live angle while you sharpen a knife">
-<meta name="claude:search" content="Knife sharpening coach for a self-built angle sensor. Live edge angle on a protractor, tone and full-screen colours for on target, too steep and too shallow, balance between both blade sides, reports, history, angle training. Also an angle gauge and a spirit level for tools, shelves and machines. Runs without a sensor on simulated values.">
+<meta name="claude:search" content="Knife sharpening coach for a self-built angle sensor. Live edge angle on a protractor, a guiding hum, spoken corrections, training with fading help, balance between both blade sides, reports, history, angle training. Also an angle gauge and a spirit level for tools, shelves and machines. Runs without a sensor on simulated values.">
 <meta name="theme-color" content="#16222e">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
@@ -17,7 +17,7 @@
   <h2 class="label">Knife</h2><div id="knives" class="chips"></div>
   <h2 class="label">Angle per side</h2><div class="stepper"><button id="less" aria-label="Smaller angle">−</button><output id="goal"></output><button id="more" aria-label="Larger angle">+</button></div>
   <h2 class="label">Tolerance</h2><div id="tols" class="segment"></div>
-  <label class="switch"><input id="blind" type="checkbox"><span><b>Blind test</b>Angle, colour and sound stay off. The report shows how well you did.</span></label>
+  <h2 class="label">Help while sharpening</h2><div id="help" class="segment"><button data-v="full">Always</button><button data-v="train">Training</button><button data-v="none">None</button></div><p id="helpNote" class="soft note"></p>
   <button id="soundPick" class="open"></button>
   <div class="dock"><button id="go" class="main"></button><button id="alt"></button></div>
 </section>

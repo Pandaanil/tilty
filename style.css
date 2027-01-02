@@ -130,7 +130,7 @@ dialog::backdrop{background:#0b131bb3}
 #soundPick{margin-top:22px;border-bottom:1px solid var(--line)}
 .edge{display:block;width:100%;max-width:300px;margin:4px auto}.edge .done{stroke:var(--on);stroke-width:7;stroke-linecap:round}
 .legend{display:flex;justify-content:space-around;max-width:300px;margin:0 auto;text-align:center;color:var(--soft);font-size:15px}.legend b{display:block;color:var(--ink);font-size:22px;font-stretch:85%}
-.sounds{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-block:16px}
+.sounds{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-block:16px}
 .sounds button[aria-pressed=true]{background:var(--act);border-color:var(--act);color:var(--act-ink)}
 .used{margin-top:10px}
 
@@ -145,3 +145,5 @@ svg .bubble{fill:var(--steel);stroke:var(--steel-edge);stroke-width:1.5}svg .ok 
 #calibrate{margin-top:22px;border-bottom:1px solid var(--line)}
 #measure .dock{position:static}
 .try{min-height:26px;font-weight:600}
+.note{margin-top:8px;font-size:15px}
+.switch+.field{display:block;margin-top:16px}

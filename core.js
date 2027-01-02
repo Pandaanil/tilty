@@ -238,6 +238,30 @@ export class Session {
   }
 }
 
+const HELPED = 20, ALONE = 10, LATER = 15; // s; two thirds of the time with help, after three rounds half of it
+/**
+ * Training: help comes and goes, so the hand learns the angle and not the sound. Only time with the knife
+ * on the stone counts. push returns 'alone' when the help stops and how it went when it comes back.
+ */
+export class Training {
+  constructor() { this.alone = false; this.left = HELPED; this.round = 0; this.t = null; this.all = { time: 0, on: 0 }; this.clear(); }
+  clear() { this.time = this.on = this.sum = 0; }
+  push(t, held, dev, tolerance) {
+    const dt = this.t === null ? 0 : Math.min(0.25, Math.max(0, t - this.t));
+    this.t = t;
+    if (!held) return null;
+    if (this.alone) {
+      const on = Math.abs(dev) <= tolerance ? dt : 0;
+      this.time += dt; this.on += on; this.sum += dev * dt; this.all.time += dt; this.all.on += on;
+    }
+    if ((this.left -= dt) > 0) return null;
+    this.alone = !this.alone;
+    if (this.alone) { this.clear(); this.left = ++this.round > 3 ? LATER : ALONE; return 'alone'; }
+    this.left = this.round >= 3 ? LATER : HELPED;
+    return { share: this.on / this.time, lean: this.sum / this.time };
+  }
+}
+
 /**
  * Motion frame: 0xFA, count, index (u16 LE), then count * 16 bytes:
  * ax ay az gx gy gz (i16, 0.061 mg and 8.75 mdps per count), roll, pitch (i16, 0.01 deg).

@@ -1,6 +1,6 @@
-import { edgeAngle, zeroFor, StillReader, PoseReader, Session, Simulator, orient, findMount, balance, wrap180, judge, steady, RestReader, trouble } from './core.js';
+import { edgeAngle, zeroFor, StillReader, PoseReader, Session, Simulator, orient, findMount, balance, wrap180, judge, steady, RestReader, Training, trouble } from './core.js';
 import * as sensor from './sensor.js';
-import { SOUNDS, startSound, setSound, tone, tryOut, stopTry, chime, even, alarm } from './sound.js';
+import { SOUNDS, startSound, setSound, setVoice, canSpeak, speak, tone, tryOut, stopTry, chime, even, alarm } from './sound.js';
 import { Dial, edgePicture } from './dial.js';
 import { Measure } from './measure.js';
 
@@ -26,7 +26,7 @@ let knives = english(load('sw-knives', [
 ]), 'name');
 let log = english(load('sw-log', []), 'knife');
 // mount: how the chip sits in the housing. offset: its own error. turns: the tip changes direction with the side.
-const set = { knife: 'k1', tol: 1.5, sound: true, kind: 'pluck', volume: 0.6, mount: null, offset: 0, turns: false, bias: null, tight: 0.2, ...load('sw-set', {}) };
+const set = { knife: 'k1', tol: 1.5, sound: true, guide: 'hum', voice: true, train: false, volume: 0.6, mount: null, offset: 0, turns: false, bias: null, tight: 0.2, ...load('sw-set', {}) };
 const keep = () => save('sw-set', set);
 const keepKnives = () => save('sw-knives', knives);
 const knife = () => knives.find((k) => k.id === set.knife) ?? knives[0];
@@ -38,6 +38,7 @@ let link = 'off', battery = null, version = null, drop = null;
 let last = null, zero = null, dirty = true;
 let fault = null, heardAt = 0, problem = null; // why a connected sensor gives no readings
 let session = null, live = null, shown = null, wasBehind = null, paused = false, blind = false, startedAt = 0;
+let training = null, notice = null; // notice: [text, until] on the live page
 let tab = 'grind';
 let waiting = null; // { reader, done } while a pose is being read
 const dial = new Dial($('dial')), liveDial = new Dial($('liveDial'));
@@ -52,10 +53,20 @@ function sample(t, chip) {
   }
   if (session && !paused) {
     live = session.push(t, s);
-    if (live.changed && set.sound && !blind && Object.values(session.sides).some((b) => b.time > 3)) chime();
+    if (training) trained(training.push(t, live.held, live.angle - session.target, session.tolerance));
+    if (live.changed && set.sound && !blind && !training?.alone && Object.values(session.sides).some((b) => b.time > 3)) chime();
   }
   if (tab === 'measure') measure.push(t, chip);
   dirty = true;
+}
+function trained(r) {
+  if (!r) return;
+  const lean = Math.abs(r.lean) < 0.5 ? '' : `, ${dec(Math.abs(r.lean))}° too ${r.lean > 0 ? 'steep' : 'shallow'} on average`;
+  const text = r === 'alone' ? 'On your own' : `On your own: ${pct(r.share)} on target${lean}`;
+  notice = r === 'alone' ? null : [text, performance.now() + 6000];
+  if (!set.sound) return;
+  if (set.voice && canSpeak()) speak(r === 'alone' ? text : `${Math.round(r.share * 100)} percent${lean ? `, mostly too ${r.lean > 0 ? 'steep' : 'shallow'}` : ''}`);
+  else r === 'alone' ? chime() : even();
 }
 let prev = performance.now(), debt = 0;
 function tick(now) {
@@ -91,9 +102,11 @@ function controls() {
   const k = knife(); set.knife = k.id;
   $('knives').innerHTML = knives.map((x) => `<button data-v="${esc(x.id)}" ${pressed(x === k)}>${esc(x.name)}<small>${x.used ? 'last ' : ''}${deg(x.target)}</small></button>`).join('');
   $('goal').textContent = deg(k.target); $('less').disabled = k.target <= 8; $('more').disabled = k.target >= 35;
-  $('soundPick').innerHTML = `<span><b>Sound</b><small>${set.sound ? `${SOUNDS[set.kind]}, volume ${pct(set.volume)}` : 'off'}</small></span><span>Change</span>`;
+  $('soundPick').innerHTML = `<span><b>Sound</b><small>${set.sound ? `${SOUNDS[set.guide]}${set.voice && canSpeak() ? ' with voice' : ''}, volume ${pct(set.volume)}` : 'off'}</small></span><span>Change</span>`;
   $('tols').innerHTML = [0.5, 1, 1.5, 2, 3].map((v) => `<button data-v="${v}" ${pressed(v === set.tol)}>± ${deg(v)}</button>`).join('');
-  $('blind').checked = blind;
+  const help = blind ? 'none' : set.train ? 'train' : 'full';
+  for (const b of $('help').children) b.setAttribute('aria-pressed', b.dataset.v === help);
+  $('helpNote').textContent = HELP[help];
   $('go').textContent = !source ? (sensor.supported() ? 'Connect sensor' : 'Try without a sensor') : zero === null ? 'Zero on the stone' : 'Start sharpening';
   $('go').disabled = Boolean(waiting) || (source === 'sensor' && link !== 'on');
   $('alt').hidden = source ? zero === null : !sensor.supported();
@@ -108,7 +121,12 @@ const pick = (box, then) => { $(box).onclick = (e) => { const b = e.target.close
 pick('knives', (v) => { set.knife = v; });
 for (const [id, step] of [['less', -0.5], ['more', 0.5]]) $(id).onclick = () => { const k = knife(); k.target = Math.min(35, Math.max(8, k.target + step)); keepKnives(); controls(); };
 pick('tols', (v) => { set.tol = Number(v); });
-$('blind').onchange = (e) => { blind = e.target.checked; };
+const HELP = {
+  full: 'Sound, colour and number all the time.',
+  train: 'Help comes and goes, so your hand learns the angle. In between you hear only a tick, and then how well you held it.',
+  none: 'No angle, colour or guiding sound, only a tick. The report shows how well you did.',
+};
+pick('help', (v) => { blind = v === 'none'; if (!blind) set.train = v === 'train'; });
 
 function zeroNow() {
   readRoll('stone', (v) => { zero = zeroFor(v, set.offset, source === 'sensor' && set.turns); sim.setPose('rest'); controls(); });
@@ -131,6 +149,7 @@ function letSleep() { lock?.release().catch(() => {}); lock = null; }
 function begin() {
   startSound(); waiting = null; paused = false; live = shown = wasBehind = null; startedAt = Date.now();
   session = new Session({ zero, wedge: knife().wedge, target: knife().target, tolerance: set.tol });
+  training = set.train && !blind ? new Training() : null; notice = null;
   sim.manual = null; sim.setPose('sharpen');
   $('live').hidden = false; $('end').focus(); stayAwake(); tools();
 }
@@ -141,9 +160,9 @@ function tools() {
 }
 const SAY = { on: 'On target', steep: 'Lower the spine', shallow: 'Raise the spine' };
 function drawLive() {
-  const k = knife(), gone = source !== 'demo' && (link !== 'on' || problem), on = live?.held && !paused && !gone, hide = blind;
+  const k = knife(), gone = source !== 'demo' && (link !== 'on' || problem), on = live?.held && !paused && !gone, hide = blind || Boolean(training?.alone);
   const off = live ? live.angle - k.target : 0;
-  tone(on && set.sound && !hide && !document.hidden ? Math.sign(off) * Math.max(0, Math.abs(off) - set.tol) : null);
+  tone(!on || !set.sound || document.hidden ? 'off' : hide ? 'alone' : 'guide', off, set.tol);
   $('live').dataset.s = on && !hide ? live.state : '';
   $('liveSide').textContent = live?.side ? SIDE[live.side] : '';
   $('liveNum').textContent = hide ? '?' : live ? `${shown = steady(shown, Math.min(99, live.angle))}°` : '–';
@@ -155,32 +174,40 @@ function drawLive() {
   const catchUp = b.behind && b.behind === live?.side;
   if (wasBehind && !b.behind && live?.side === wasBehind && set.sound && !hide) even();
   wasBehind = b.behind;
-  $('hint').textContent = catchUp && !hide && !paused ? `${clock(b.seconds)} more until both sides are even` : '';
+  $('hint').textContent = notice && performance.now() < notice[1] ? notice[0] : catchUp && !hide && !paused ? `${clock(b.seconds)} more until both sides are even` : '';
 }
 $('pause').onclick = () => { paused = !paused; if (!paused) session.t = null; tools(); };
 $('mute').onclick = $('soundPick').onclick = () => {
-  startSound();
-  const phase = (p) => { const n = $('tryNote'); if (n) n.textContent = p ? `Too ${p > 0 ? 'steep: lower' : 'shallow: raise'} the spine` : ''; };
-  sheet(`<h2>Sound</h2><p class="soft">Silent on target. The sound moves the way the spine has to go: falling means lower it, rising means raise it. The further off you are, the bigger the step and the quicker it repeats.</p>
-  <div class="sounds">${Object.entries(SOUNDS).map(([id, name]) => `<button data-kind="${id}" ${pressed(set.sound && id === set.kind)}>${name}</button>`).join('')}</div>
+  let dev = 0;
+  const hear = () => {
+    const n = $('tryNote'); if (!n) return;
+    n.textContent = Math.abs(dev) <= set.tol ? 'On target' : `${dec(Math.abs(dev))}° too ${dev > 0 ? 'steep: lower' : 'shallow: raise'} the spine`;
+    set.sound ? tryOut(dev, set.tol) : stopTry();
+  };
+  sheet(`<h2>Sound</h2><p class="soft">The sound is as high as the spine. Too high: lower the spine. Too low: raise it. On target it stays quiet and calm, so you know the app is listening.</p>
+  <div class="sounds">${Object.entries(SOUNDS).map(([id, name]) => `<button data-kind="${id}" ${pressed(set.sound && id === set.guide)}>${name}</button>`).join('')}</div>
+  <label class="field">Tilt the blade and listen<input id="tilt" type="range" min="-6" max="6" step="0.1" value="0"></label>
+  <p id="tryNote" class="try"></p>
+  ${canSpeak() ? `<label class="switch"><input type="checkbox" id="voice"${set.voice ? ' checked' : ''}><span><b>Say the correction</b>“Lower 3” means 3° too steep. Only when you stay off for more than a second.</span></label>` : ''}
   <label class="field">Volume<input id="volume" type="range" min="0.05" max="1" step="0.05" value="${set.volume}"></label>
-  <p id="tryNote" class="try" aria-live="off"></p>
   <div class="row"><button data-kind="off" ${pressed(!set.sound)}>No sound</button><button class="main" data-do="close">Done</button></div>`, (b) => {
-    set.sound = b.dataset.kind !== 'off'; if (set.sound) set.kind = b.dataset.kind;
-    setSound(set.kind, set.volume); phase(0); set.sound ? tryOut(phase) : stopTry(); keep();
+    set.sound = b.dataset.kind !== 'off'; if (set.sound) set.guide = b.dataset.kind;
+    setSound(set.guide, set.volume); keep(); hear();
     $('sheetBody').querySelectorAll('[data-kind]').forEach((x) => x.setAttribute('aria-pressed', x === b));
   });
-  $('volume').oninput = (e) => { set.volume = Number(e.target.value); setSound(set.kind, set.volume); keep(); };
-  $('volume').onchange = () => { if (set.sound) tryOut(phase); };
+  $('tilt').oninput = (e) => { dev = Number(e.target.value); hear(); };
+  if ($('voice')) $('voice').onchange = (e) => { set.voice = e.target.checked; setVoice(set.voice); keep(); };
+  $('volume').oninput = (e) => { set.volume = Number(e.target.value); setSound(set.guide, set.volume); keep(); };
+  startSound(); hear();
 };
 $('end').onclick = () => {
   const r = store();
-  session = live = shown = null; stopTry(); tone(null); letSleep();
+  session = live = shown = null; training = null; stopTry(); tone('off'); letSleep();
   sim.setPose('rest'); $('live').hidden = true; controls(); report(r); show('report');
 };
 /** Saves the running session. Called again for the same one, it replaces the entry. */
 function store() {
-  const r = { ...session.report(), knife: knife().name, at: startedAt, blind, demo: source === 'demo' };
+  const r = { ...session.report(), knife: knife().name, at: startedAt, blind, alone: training?.all.time >= 5 ? training.all.on / training.all.time : null, demo: source === 'demo' };
   if (r.time >= 1 && !r.demo) { knife().used = startedAt; keepKnives(); }
   if (r.time >= 1) { log = [r, ...log.filter((x) => x.at !== startedAt)].slice(0, 500); save('sw-log', log); }
   return r;
@@ -188,7 +215,7 @@ function store() {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) { if (needsScreen()) stayAwake(); return; }
   // The phone may end a hidden page without notice.
-  if (session) { tone(null); store(); }
+  if (session) { tone('off'); store(); }
 });
 
 // ---- sensor ----
@@ -305,7 +332,7 @@ function restore() {
       const num = Number.isFinite;
       if (d.app !== 'schleifwinkel' || !d.knives?.length || !Array.isArray(d.log)) throw new Error('foreign file');
       if (!d.knives.every((k) => k.id && k.name && num(k.target) && num(k.wedge)) || !d.log.every((r) => num(r.at) && num(r.mean) && num(r.target) && r.A && r.B && r.bins)) throw new Error('damaged');
-      knives = english(d.knives, 'name'); log = english(d.log, 'knife'); Object.assign(set, d.set); keepKnives(); save('sw-log', log); keep(); setSound(set.kind, set.volume); controls(); show(tab);
+      knives = english(d.knives, 'name'); log = english(d.log, 'knife'); Object.assign(set, d.set); keepKnives(); save('sw-log', log); keep(); setSound(set.guide, set.volume); setVoice(set.voice); controls(); show(tab);
       say(`Loaded: ${knives.length} ${knives.length === 1 ? 'knife' : 'knives'} and ${log.length} ${log.length === 1 ? 'session' : 'sessions'}.`);
     } catch { say('This file is not a backup from this app. Nothing was changed.'); }
   };
@@ -323,6 +350,7 @@ function report(r) {
   box.innerHTML = `<h2>${Math.abs(off) < 0.3 ? `Right on ${deg(r.target)} on average` : `${dec(Math.abs(off))}° too ${off > 0 ? 'steep' : 'shallow'} on average`}</h2>
   <p class="soft">${esc(r.knife)}, target ${deg(r.target)}, ${day(r.at)}${r.blind ? ', blind test' : ''}${r.demo ? ', demo' : ''}</p>
   <div class="facts"><span><b>${pct(r.inBand)}</b>on target</span><span><b>± ${dec(r.spread)}°</b>spread</span><span><b>${clock(r.time)}</b>sharpening time</span></div>
+  ${Number.isFinite(r.alone) ? `<p class="soft">Without help: <b>${pct(r.alone)}</b> on target. This is the number that shows what your hand has learned.</p>` : ''}
   <h3>${b.behind ? `${SIDE[b.behind]} got ${clock(b.seconds)} less` : 'Both sides are even'}</h3>
   ${edgePicture(r.A.time * r.A.inBand, r.B.time * r.B.inBand)}<div class="legend"><span><b>${clock(r.A.time * r.A.inBand)}</b>left on target</span><span><b>${clock(r.B.time * r.B.inBand)}</b>right on target</span></div>
   <table><tr><th></th><th>On target</th><th>Average</th><th>Strokes</th></tr>${side('A')}${side('B')}</table>
@@ -430,7 +458,8 @@ function show(to) {
   controls(); scrollTo(0, 0);
 }
 document.querySelector('.tabs').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) { startSound(); show(b.dataset.tab); } };
-setSound(set.kind, set.volume); show('grind'); requestAnimationFrame(tick);
+if (!(set.guide in SOUNDS)) set.guide = 'hum';
+setSound(set.guide, set.volume); setVoice(set.voice); show('grind'); requestAnimationFrame(tick);
 
 // Installable and usable offline when it runs on its own address. Not inside a preview frame.
 if (window === top && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
